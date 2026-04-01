@@ -54,8 +54,9 @@ internal sealed partial class AudioManager : IAudioInternal
     private unsafe delegate* unmanaged[Cdecl]<int, int*, byte, byte> _alcEventControlSOFT;
     private unsafe delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> _alcEventCallbackSOFT;
 
-    // Flag set by the system event callback (from any thread) when the default device changes.
+    // Flags set by the system event callback (from any thread).
     private volatile bool _defaultDeviceChanged;
+    private volatile bool _deviceRemoved;
 
     // GCHandle to prevent 'this' from being collected while the callback is registered.
     private GCHandle _audioEventGCHandle;
@@ -185,16 +186,20 @@ internal sealed partial class AudioManager : IAudioInternal
         _alcEventCallbackSOFT = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>) pCb;
 
         // ALC_EVENT_TYPE_DEFAULT_DEVICE_CHANGED_SOFT = 0x19D6
+        // ALC_EVENT_TYPE_DEVICE_REMOVED_SOFT = 0x19D8
         // ALC_PLAYBACK_DEVICE_SOFT = 0x19D4
         // ALC_EVENT_SUPPORTED_SOFT = 0x19D9
         const int eventTypeDefaultChanged = 0x19D6;
+        const int eventTypeDeviceRemoved = 0x19D8;
         const int playbackDevice = 0x19D4;
         const int eventSupported = 0x19D9;
 
-        var supported = _alcEventIsSupportedSOFT(eventTypeDefaultChanged, playbackDevice);
-        if (supported != eventSupported)
+        var defaultChangeSupported = _alcEventIsSupportedSOFT(eventTypeDefaultChanged, playbackDevice) == eventSupported;
+        var deviceRemovedSupported = _alcEventIsSupportedSOFT(eventTypeDeviceRemoved, playbackDevice) == eventSupported;
+
+        if (!defaultChangeSupported && !deviceRemovedSupported)
         {
-            OpenALSawmill.Debug("Default device change events not supported on this backend.");
+            OpenALSawmill.Debug("No audio device events supported on this backend.");
             return;
         }
 
@@ -206,11 +211,25 @@ internal sealed partial class AudioManager : IAudioInternal
             (IntPtr) (delegate* unmanaged[Cdecl]<int, int, IntPtr, int, IntPtr, IntPtr, void>) &OnAlcSystemEvent,
             (IntPtr) GCHandle.ToIntPtr(_audioEventGCHandle));
 
-        // Enable the event.
-        var eventType = eventTypeDefaultChanged;
-        _alcEventControlSOFT(1, &eventType, 1); // enable = ALC_TRUE
+        // Enable supported events.
+        var eventsToEnable = stackalloc int[2];
+        var eventCount = 0;
 
-        OpenALSawmill.Info("Registered for ALC_SOFT_system_events default device change notifications.");
+        if (defaultChangeSupported)
+        {
+            eventsToEnable[eventCount++] = eventTypeDefaultChanged;
+            OpenALSawmill.Debug("Enabled ALC_EVENT_TYPE_DEFAULT_DEVICE_CHANGED_SOFT.");
+        }
+
+        if (deviceRemovedSupported)
+        {
+            eventsToEnable[eventCount++] = eventTypeDeviceRemoved;
+            OpenALSawmill.Debug("Enabled ALC_EVENT_TYPE_DEVICE_REMOVED_SOFT.");
+        }
+
+        _alcEventControlSOFT(eventCount, eventsToEnable, 1); // enable = ALC_TRUE
+
+        OpenALSawmill.Info("Registered for ALC_SOFT_system_events audio device notifications.");
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -221,10 +240,14 @@ internal sealed partial class AudioManager : IAudioInternal
         // Called from OpenAL's internal thread. Only set a flag.
         var self = (AudioManager) GCHandle.FromIntPtr(userParam).Target!;
 
-        // ALC_EVENT_TYPE_DEFAULT_DEVICE_CHANGED_SOFT = 0x19D6
-        if (eventType == 0x19D6)
+        switch (eventType)
         {
-            self._defaultDeviceChanged = true;
+            case 0x19D6: // ALC_EVENT_TYPE_DEFAULT_DEVICE_CHANGED_SOFT
+                self._defaultDeviceChanged = true;
+                break;
+            case 0x19D8: // ALC_EVENT_TYPE_DEVICE_REMOVED_SOFT
+                self._deviceRemoved = true;
+                break;
         }
     }
 
@@ -272,12 +295,11 @@ internal sealed partial class AudioManager : IAudioInternal
         if (_alcReopenDeviceSOFT == null)
             return;
 
-        // Check if the current device has been disconnected (ALC_EXT_disconnect).
-        // ALC_CONNECTED = 0x313, not exposed by OpenTK.
-        ALC.GetInteger(_openALDevice, (AlcGetInteger) 0x313, 1, out var connected);
-        if (connected == 0)
+        // Check if the system event callback flagged a device removal.
+        if (_deviceRemoved)
         {
-            OpenALSawmill.Warning("Audio device disconnected, attempting to reopen on default.");
+            _deviceRemoved = false;
+            OpenALSawmill.Warning("Audio device removed, attempting to reopen on default.");
             _tryReopenDevice(null);
             return;
         }
