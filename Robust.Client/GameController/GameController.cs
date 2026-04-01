@@ -702,6 +702,7 @@ namespace Robust.Client
             }
 
             _audio.FlushALDisposeQueues();
+            _audio.CheckAudioDeviceChange();
         }
 
         internal static void SetupLogging(

@@ -31,6 +31,11 @@ internal sealed class HeadlessAudioManager : IAudioInternal
     }
 
     /// <inheritdoc />
+    public void CheckAudioDeviceChange()
+    {
+    }
+
+    /// <inheritdoc />
     public IAudioSource CreateAudioSource(AudioStream stream)
     {
         return DummyAudioSource.Instance;

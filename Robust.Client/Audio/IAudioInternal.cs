@@ -22,6 +22,12 @@ internal interface IAudioInternal : IAudioManager
     void FlushALDisposeQueues();
 
     /// <summary>
+    /// Checks whether the OS default audio device has changed and reopens the
+    /// OpenAL device via ALC_SOFT_reopen_device if so.
+    /// </summary>
+    void CheckAudioDeviceChange();
+
+    /// <summary>
     /// Returns a buffered audio source.
     /// </summary>
     /// <returns>null if unable to create the source.</returns>

@@ -47,6 +47,9 @@ internal partial class AudioManager
     {
         DisposeAllAudio();
 
+        if (_audioEventGCHandle.IsAllocated)
+            _audioEventGCHandle.Free();
+
         if (_openALContext != ALContext.Null)
         {
             ALC.MakeContextCurrent(ALContext.Null);
