@@ -308,22 +308,29 @@ public abstract partial class SharedPhysicsSystem
 
     private void Solve(float frameTime, float dtRatio, float invDt, bool prediction)
     {
-        using (_prof.Group("Build Islands"))
+        try
         {
-            BuildIslands(prediction);
-        }
+            using (_prof.Group("Build Islands"))
+            {
+                BuildIslands(prediction);
+            }
 
-        using (_prof.Group("Solve Islands"))
+            using (_prof.Group("Solve Islands"))
+            {
+                SolveIslands(frameTime, dtRatio, invDt, prediction);
+            }
+        }
+        finally
         {
-            SolveIslands(frameTime, dtRatio, invDt, prediction);
-        }
+            // Always clean up. The island scratch state lives in fields, so if building or solving throws and this
+            // is skipped, the stale entries are re-visited next tick and the solver keeps throwing forever.
+            foreach (var island in _islands)
+            {
+                ReturnIsland(island);
+            }
 
-        foreach (var island in _islands)
-        {
-            ReturnIsland(island);
+            Cleanup(frameTime);
         }
-
-        Cleanup(frameTime);
     }
 
     private void BuildIslands(bool prediction)
@@ -500,8 +507,15 @@ public abstract partial class SharedPhysicsSystem
                 foreach (var (original, joint) in _islandJoints)
                 {
                     // TODO: Same here store physicscomp + transform on the joint, the savings are worth it.
-                    var bodyA = PhysicsQuery.GetComponent(joint.BodyAUid);
-                    var bodyB = PhysicsQuery.GetComponent(joint.BodyBUid);
+                    if (!PhysicsQuery.TryGetComponent(joint.BodyAUid, out var bodyA) ||
+                        !PhysicsQuery.TryGetComponent(joint.BodyBUid, out var bodyB))
+                    {
+                        // One end of the joint (or the relay it was substituted with) has no physics body, so there
+                        // is nothing to solve. Skip it rather than throwing and aborting the whole physics step.
+                        Log.Error($"Joint {joint.ID} between {ToPrettyString(joint.BodyAUid)} and {ToPrettyString(joint.BodyBUid)} has an end without a {nameof(PhysicsComponent)}, skipping it.");
+                        original.IslandFlag = false;
+                        continue;
+                    }
 
                     if (!bodyA.CanCollide || !bodyB.CanCollide)
                         continue;
@@ -615,10 +629,26 @@ public abstract partial class SharedPhysicsSystem
             // So Box2D would update broadphase here buutttt we'll just wait until MoveEvent queue is used.
         }
 
+        // Only non-empty here if island building threw part-way. Bodies that were pushed but never popped would
+        // otherwise keep their island flag and be skipped as seeds forever.
+        foreach (var bodyEnt in _bodyStack)
+        {
+            var body = bodyEnt.Comp1;
+
+            if (body.Island && !body.Deleted)
+                body.Island = false;
+        }
+
+        foreach (var (original, _) in _islandJoints)
+        {
+            original.IslandFlag = false;
+        }
+
         _islands.Clear();
         _islandSet.Clear();
         _bodyStack.Clear();
         _awakeBodyList.Clear();
+        _islandJoints.Clear();
     }
 
     private void SolveIslands(float frameTime, float dtRatio, float invDt, bool prediction)
